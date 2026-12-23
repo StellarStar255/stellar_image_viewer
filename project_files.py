@@ -4,6 +4,7 @@ import os
 import shutil
 import stat
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -88,7 +89,18 @@ def move_exclusive(src, dst):
             code = ctypes.get_errno()
             raise OSError(code, os.strerror(code), str(dst))
     elif os.name == "nt":
-        os.rename(src, dst)  # Windows refuses to replace an existing file.
+        # A thumbnail reader may still hold the file without delete sharing.
+        identity = src.lstat()
+        for delay in (0.01, 0.03, 0.08, 0.16, 0):
+            try:
+                os.rename(src, dst)  # Windows refuses to replace an existing file.
+                break
+            except OSError as exc:
+                if not delay or exc.winerror not in (32, 33):
+                    raise
+                time.sleep(delay)
+                if not os.path.samestat(identity, src.lstat()):
+                    raise ValueError("文件已被替换，请刷新后重试")
     else:
         os.link(src, dst, follow_symlinks=False)
         # On failure keep both links rather than risk deleting a replacement.

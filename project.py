@@ -604,9 +604,11 @@ class Project(QObject):
         return targets
 
     def trash_selected_folder(self):
-        if self.tree.hasFocus() and not self.grid.dragging:
-            items = self.tree.selectedItems()
-            self.trash_folders(self.trash_targets(items))
+        current = self.tree.currentItem()
+        if (not self.tree.hasFocus() or self.grid.dragging or not current
+                or current.folder == self.root or current.direct):
+            return
+        self.trash_folders(self.trash_targets(self.tree.selectedItems()))
 
     def trash_folder(self, folder, expected=None):
         self.trash_folders({folder: expected})
@@ -714,7 +716,7 @@ class Project(QObject):
         label = f"删除 {len(targets)} 个文件夹" if len(items) > 1 else "删除文件夹"
         label += "（移到废纸篓）\t" + self.delete_key.key().toString(QKeySequence.SequenceFormat.NativeText)
         trash = menu.addAction(label, lambda: self.trash_folders(targets))
-        trash.setEnabled(bool(targets) and not self.busy)
+        trash.setEnabled(bool(targets) and folder != self.root and not item.direct and not self.busy)
         menu.exec(self.tree.viewport().mapToGlobal(point))
 
     def grid_menu(self, point):

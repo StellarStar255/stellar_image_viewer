@@ -165,7 +165,7 @@ class ProjectTest(unittest.TestCase):
         p.send(self.dst)
         wait_until(lambda: not p.busy)
         self.assertEqual(taken.read_bytes(), b"keep")
-        self.assertEqual(list(self.src.iterdir()), [self.first])
+        self.assertEqual(list(self.src.iterdir()), [self.first], self.v.statusBar().currentMessage())
         self.assertEqual(len(p.history[-1][0]), 2)
         p.undo()
         wait_until(lambda: not p.busy)
