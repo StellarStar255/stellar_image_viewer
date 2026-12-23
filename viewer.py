@@ -485,6 +485,27 @@ if __name__ == "__main__":
     app = Application(sys.argv)
     app.setApplicationName("Stellar Image Viewer")
     app.window = Viewer()
+    if "--smoke-test" in app.arguments():
+        import tempfile
+        from PyQt6.QtCore import QTimer
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            path = folder / "sample.png"
+            image = QImage(64, 48, QImage.Format.Format_RGB32)
+            image.fill(0x2866AA)
+            if not image.save(str(path)):
+                sys.exit(2)
+            app.window.open_path(path)
+            def check_window():
+                w = app.window
+                if (w.stack.currentWidget() == w.canvas and w.path in w.model.cache
+                        and not w.windowIcon().pixmap(32).isNull()):
+                    app.exit(0)
+            timer = QTimer()
+            timer.timeout.connect(check_window)
+            timer.start(100)
+            QTimer.singleShot(15000, lambda: app.exit(3))
+            sys.exit(app.exec())
     filename = app.pending or next((a for a in app.arguments()[1:] if not a.startswith("-")), None)
     if filename:
         app.window.open_path(filename)

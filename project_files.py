@@ -81,6 +81,12 @@ def move_exclusive(src, dst):
         if rename(os.fsencode(src), os.fsencode(dst), 4):
             code = ctypes.get_errno()
             raise OSError(code, os.strerror(code), str(dst))
+    elif sys.platform.startswith("linux"):
+        # renameat2 also handles directories, unlike link/unlink.
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+        if rename(-100, os.fsencode(src), -100, os.fsencode(dst), 1):
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), str(dst))
     elif os.name == "nt":
         os.rename(src, dst)  # Windows refuses to replace an existing file.
     else:
