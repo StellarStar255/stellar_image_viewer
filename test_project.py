@@ -1,0 +1,151 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from PyQt6.QtCore import QSettings, Qt
+from PyQt6.QtGui import QImage
+from PyQt6.QtTest import QTest
+
+from project_files import Transfer, new_folder, stamp, transfer
+from test_viewer import wait_until
+from viewer import Application, Viewer
+
+
+class ProjectTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name).resolve()
+        self.root = base / "四季"
+        self.src = self.root / "旅行" / "山谷"
+        self.dst = self.root / "画册"
+        self.src.mkdir(parents=True)
+        self.dst.mkdir()
+        for i in (10, 2, 1):
+            image = QImage(260+i, 180, QImage.Format.Format_RGB32)
+            image.fill(i * 0x123456)
+            self.assertTrue(image.save(str(self.src / f"春 {i}.png")))
+        self.first = self.src / "春 1.png"
+        self.app = Application.instance() or Application([])
+        self.v = Viewer()
+        self.addCleanup(self.v.close)
+        self.p = self.v.project
+        self.p.settings = QSettings(str(base / "prefs.ini"), QSettings.Format.IniFormat)
+        self.v.open_path(self.root)
+        wait_until(lambda: self.v.path == self.first and self.v.isActiveWindow())
+
+    def test_keys_undo_and_reopen(self):
+        p = self.p
+        p.browse(self.src)
+        p.mapping[1] = self.dst
+        p.grid.setFocus()
+        QTest.keyClick(p.grid, Qt.Key.Key_1)
+        wait_until(lambda: self.v.path == self.src / "春 2.png" and not p.busy)
+        self.assertFalse(self.first.exists())
+        self.assertEqual(p.items_by_path[self.dst].text(1), "1")
+        self.assertEqual(p.items_by_path[self.root].text(1), "3")
+        QTest.keyClick(p.grid, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        wait_until(lambda: self.first.exists() and not p.busy)
+        self.assertEqual(self.v.path, self.first)
+        p.search.setFocus()
+        QTest.keyClick(p.search, Qt.Key.Key_1)
+        self.assertEqual(len(self.v.model.paths), 2)
+        self.assertFalse(p.busy)
+        p.search.clear()
+        self.v.move_by(1)
+        p.leave()
+        self.v.open_path(self.root)
+        wait_until(lambda: self.v.path == self.src / "春 2.png")
+        self.assertEqual(p.mapping[1], self.dst)
+        self.assertEqual(p.folder, self.src)
+        self.v.open_path(self.first)
+        wait_until(lambda: self.v.path == self.first and len(self.v.model.paths) == 3)
+        self.assertFalse(p.root)
+
+    def test_batch(self):
+        p = self.p
+        p.browse(self.src)
+        p.grid.selectAll()
+        p.send(self.dst)
+        wait_until(lambda: not p.busy)
+        self.assertEqual(list(self.src.iterdir()), [])
+        self.assertIsNone(self.v.path)
+        p.undo()
+        wait_until(lambda: not p.busy and len(self.v.model.paths) == 3)
+        p.grid.selectAll()
+        p.send(self.dst, True)
+        wait_until(lambda: not p.busy and len(p.folders[self.dst]) == 3)
+        for file in self.src.iterdir():
+            self.assertEqual(file.read_bytes(), (self.dst / file.name).read_bytes())
+        (self.dst / self.first.name).unlink()
+        wait_until(lambda: len(p.folders[self.dst]) == 2)
+
+    def test_grid_and_tree(self):
+        p = self.p
+        p.tree.expandAll()
+        QTest.qWait(40)
+        point = p.tree.visualItemRect(p.items_by_path[self.src]).center()
+        QTest.mouseClick(p.tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
+        self.assertEqual(p.folder, self.src)
+        p.slider.setValue(90)
+        QTest.qWait(40)
+        for row, modifier in [(0, Qt.KeyboardModifier.NoModifier),
+                              (1, Qt.KeyboardModifier.ControlModifier)]:
+            pos = p.grid.visualRect(self.v.model.index(row)).center()
+            QTest.mouseClick(p.grid.viewport(), Qt.MouseButton.LeftButton, modifier, pos)
+        self.assertEqual(len(p.grid.selectedIndexes()), 2)
+        p.tree.dropped.emit(self.dst)
+        wait_until(lambda: not p.busy)
+        self.assertEqual(len(list(self.dst.iterdir())), 2)
+        self.assertEqual(self.v.path.name, "春 10.png")
+        p.undo()
+        wait_until(lambda: not p.busy)
+        p.navigate(-1)
+        self.assertEqual(p.folder, self.root)
+        p.navigate(1)
+        self.assertEqual(p.folder, self.src)
+        folder = new_folder(self.root, self.dst, "印刷")
+        wait_until(lambda: folder in p.folders)
+        p.browse(folder)
+        self.assertIsNone(self.v.path)
+        self.assertFalse(p.grid.selectedIndexes())
+
+    def test_mixed_batch(self):
+        p = self.p
+        p.browse(self.src)
+        taken = self.dst / self.first.name
+        taken.write_bytes(b"keep")
+        p.grid.selectAll()
+        p.send(self.dst)
+        wait_until(lambda: not p.busy)
+        self.assertEqual(taken.read_bytes(), b"keep")
+        self.assertEqual(list(self.src.iterdir()), [self.first])
+        self.assertEqual(len(p.history[-1]), 2)
+        p.undo()
+        wait_until(lambda: not p.busy)
+        self.assertEqual(len(list(self.src.iterdir())), 3)
+        self.assertEqual(list(self.dst.iterdir()), [taken])
+
+    def test_conflicts(self):
+        dst = self.dst / self.first.name
+        req = Transfer(self.first, dst, stamp(self.first))
+        dst.write_bytes(b"existing")
+        for copy in [True, False]:
+            self.assertFalse(transfer(self.root, [req], copy)[0])
+            self.assertEqual(dst.read_bytes(), b"existing")
+            self.assertTrue(self.first.exists())
+        dst.unlink()
+        self.assertEqual(transfer(self.root, [req])[0], [req])
+        self.first.write_bytes(b"new")
+        self.assertFalse(transfer(self.root, [req.reverse()])[0])
+        self.assertEqual(self.first.read_bytes(), b"new")
+        self.first.unlink()
+        dst.write_bytes(b"changed")
+        self.assertFalse(transfer(self.root, [req.reverse()])[0])
+        self.assertFalse(self.first.exists())
+        with self.assertRaises(ValueError):
+            new_folder(self.root, self.src, "../escape")
+        link = self.root / "link"
+        link.symlink_to(self.root.parent, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            new_folder(self.root, link, "external")

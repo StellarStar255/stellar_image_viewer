@@ -21,6 +21,8 @@ from PyQt6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from project import Project
+
 FORMATS = {bytes(fmt).decode() for fmt in QImageReader.supportedImageFormats()} - {"pdf"}
 FORMATS.update({"jpe", "apng"})
 THUMB = QSize(92, 68)
@@ -98,12 +100,16 @@ class Pictures(QAbstractListModel):
         blank.fill(Qt.GlobalColor.transparent)
         self.blank = QIcon(blank)
 
-    def replace(self, paths):
+    def flags(self, index):
+        return super().flags(index) | Qt.ItemFlag.ItemIsDragEnabled
+
+    def replace(self, paths, retain=False):
         self.beginResetModel()
         self.generation += 1
         self.pool.clear()
         self.pending.clear()
-        self.cache.clear()
+        if not retain:
+            self.cache.clear()
         self.paths = paths
         self.endResetModel()
 
@@ -219,6 +225,7 @@ class Viewer(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         bar = QHBoxLayout()
+        bar.setSpacing(5)
         bar.setContentsMargins(12, 9, 12, 9)
         layout.addLayout(bar)
         self.canvas = Canvas()
@@ -244,6 +251,7 @@ class Viewer(QMainWindow):
             return widget
 
         button("打开图片…", ["Ctrl+O"], self.choose)
+        button("打开项目…", ["Ctrl+Shift+O"], lambda: self.project.choose())
         menu.addAction(paste)
         button("缩略图", ["Ctrl+B"], lambda: self.sidebar.setVisible(self.sidebar.isHidden()))
         self.prev = button("上一张", ["Left"], lambda: self.move_by(-1))
@@ -269,7 +277,8 @@ class Viewer(QMainWindow):
         self.sidebar.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.sidebar.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.sidebar.selectionModel().currentChanged.connect(self.selected)
+        self.sidebar.selectionModel().currentChanged.connect(
+            lambda index, _: self.selected(index) if not self.project.root else None)
         split.addWidget(self.sidebar)
         self.stack = QStackedWidget()
         shortcut = paste.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
@@ -279,9 +288,11 @@ class Viewer(QMainWindow):
         self.message.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.stack.addWidget(self.message)
         self.stack.addWidget(self.canvas)
+        self.welcome = self.message.text()
         split.addWidget(self.stack)
         split.setSizes([270, 850])
         split.setStretchFactor(1, 1)
+        self.project = Project(self, split, layout, Job, FORMATS, sort_key)
         self.setStyleSheet("""
             QWidget { background: #20232a; color: #edf0f6; font-size: 13px; }
             QPushButton { background: #323741; border-radius: 6px; padding: 7px 11px; }
@@ -298,6 +309,11 @@ class Viewer(QMainWindow):
         """)
 
     def closeEvent(self, event):
+        if self.project.busy:
+            event.ignore()
+            return
+        self.project.save()
+        self.project.cancel.set()
         for pool in (self.scans, self.images, self.model.pool):
             pool.clear()
         super().closeEvent(event)
@@ -333,7 +349,14 @@ class Viewer(QMainWindow):
                 break
 
     def open_path(self, name):
+        if self.project.busy:
+            return
         path = Path(name).absolute()
+        if path.is_dir():
+            self.project.open(path)
+            self.show()
+            return
+        self.project.leave(False)
         self.folder_id += 1
         self.scans.clear()
         self.path = None
@@ -360,6 +383,8 @@ class Viewer(QMainWindow):
         self.sidebar.scrollTo(index, QListView.ScrollHint.PositionAtCenter)
 
     def move_by(self, delta):
+        if self.project.busy or self.project.grid.dragging:
+            return
         index = self.model.index(self.sidebar.currentIndex().row() + delta)
         if index.isValid():
             self.sidebar.setCurrentIndex(index)
@@ -376,6 +401,9 @@ class Viewer(QMainWindow):
         if path == self.path:
             return
         self.path = path
+        if self.project.root:
+            self.project.location.setText(str(path.relative_to(self.project.root)))
+            self.project.location.setToolTip(str(path))
         self.setWindowTitle(f"{path.name} — {path.parent.name} — Stellar Image Viewer")
         self.info.clear()
         self.percent.clear()
@@ -427,6 +455,9 @@ def run_with_interrupts(app):
                     continue
                 now = monotonic()
                 if now < deadline:
+                    if app.window.project.busy:
+                        print("文件操作进行中，请稍后退出", file=sys.stderr)
+                        return
                     notifier.setEnabled(False)
                     app.window.close()
                     app.exit(130)
