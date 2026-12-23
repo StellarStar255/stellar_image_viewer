@@ -1,9 +1,10 @@
 name = 'Stellar Image Viewer'
-a = Analysis(['viewer.py'])
+a = Analysis(['viewer.py'], datas=[('assets/Viewer.png', 'assets')])
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name=name, console=False)
 bundle = COLLECT(exe, a.binaries, a.datas, name=name)
 app = BUNDLE(bundle, name=name + '.app', bundle_identifier='com.stellar.imageviewer',
+             icon='assets/Viewer.icns',
              info_plist={
                  'CFBundleShortVersionString': '1.0.0',
                  'CFBundleVersion': '1',

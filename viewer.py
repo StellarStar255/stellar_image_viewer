@@ -429,6 +429,10 @@ class Application(QApplication):
     window = None
     pending = None
 
+    def __init__(self, argv):
+        super().__init__(argv)
+        self.setWindowIcon(QIcon(str(Path(__file__).resolve().parent / "assets" / "Viewer.png")))
+
     def event(self, event):
         if event.type() == QEvent.Type.FileOpen and event.file():
             if self.window is None:
