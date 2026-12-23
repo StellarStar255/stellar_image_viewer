@@ -10,6 +10,18 @@
 - ⌘O 打开图片，⌘B 显示或隐藏侧栏
 - ⌘0 适应窗口，⌘1 显示 100%
 
+## 安装
+
+从 [GitHub Releases](https://github.com/StellarStar255/stellar_image_viewer/releases/latest) 下载对应安装包和 SHA256SUMS.txt。
+
+| 系统 | 安装方式 |
+| --- | --- |
+| macOS 14.4 及以上，Apple 芯片 | 打开 DMG，将应用拖到「应用程序」 |
+| Windows x64 | 运行 Setup.exe，安装到当前账户。安装程序未签名 |
+| Ubuntu 24.04 amd64 | 在下载目录运行 `sudo apt install ./stellar-image-viewer_1.0.0_ubuntu24.04_amd64.deb` |
+
+下文的 ⌘ 在 Windows 和 Ubuntu 上对应 Ctrl。若系统未返回可恢复的废纸篓路径，请通过系统回收站还原。
+
 ## Project 模式
 
 点「打开项目…」（⌘⇧O），输入路径或选择文件夹。也可以把目录拖进窗口，或在启动命令后传入目录路径。项目直接使用现有目录，打开时只读取文件。退出项目可回到普通看图模式。
