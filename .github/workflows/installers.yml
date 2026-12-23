@@ -42,7 +42,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'Installer build failed' }
           $installer = (Get-Item dist/release/*.exe).FullName
           $dir = "$env:RUNNER_TEMP\Viewer"
-          $result = Start-Process $installer -ArgumentList '/VERYSILENT','/NORESTART',"/DIR=$dir" -Wait -PassThru
+          $baseline = "$env:RUNNER_TEMP\baseline.exe"
+          Invoke-WebRequest -Uri "https://github.com/StellarStar255/stellar_image_viewer/releases/download/v1.0.0/StellarImageViewer-1.0.0-Windows-x64-Setup.exe" -OutFile $baseline
+          if ((Get-FileHash -LiteralPath $baseline -Algorithm SHA256).Hash -ne 'fa4e6e60b4b5f09a0a1a991ac9ef1dd7db52654dacffea5d5fe72c65f28eff09') { throw 'Baseline checksum mismatch' }
+          $result = Start-Process $baseline -ArgumentList '/VERYSILENT','/NORESTART',"/DIR=$dir" -Wait -PassThru
           if ($result.ExitCode) { throw 'Install failed' }
           $result = Start-Process "$dir\StellarImageViewer.exe" -ArgumentList '--smoke-test' -Wait -PassThru
           if ($result.ExitCode) { throw "Smoke failed: $($result.ExitCode)" }
@@ -53,7 +56,9 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           bash packaging/ubuntu.sh
-          sudo apt-get install -y ./dist/release/*.deb
+          curl -fsSL --retry 3 -o /tmp/baseline.deb https://github.com/StellarStar255/stellar_image_viewer/releases/download/v1.0.0/stellar-image-viewer_1.0.0_ubuntu24.04_amd64.deb
+          echo '85f90efbc8ccfb70a44f2e7580178187722853043ce7e9d40b69e0a1b7885aee  /tmp/baseline.deb' | sha256sum -c -
+          sudo apt-get install -y /tmp/baseline.deb pkexec
           xvfb-run -a /opt/stellar-image-viewer/StellarImageViewer --smoke-test
           xvfb-run -a python packaging/check_upgrade.py ./dist/release/*.deb
           sudo apt-get remove -y stellar-image-viewer

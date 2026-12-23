@@ -19,9 +19,7 @@ def spawn_helper(package, exe):
 
 
 def check_windows(package, exe):
-    # Simulate a previous version in the runner's fresh test install. Inno
-    # must put the executable back after the helper's parent has exited.
-    expected = hashlib.sha256(exe.read_bytes()).digest()
+    previous = hashlib.sha256(exe.read_bytes()).digest()
     if not exe.is_relative_to(Path(os.environ["RUNNER_TEMP"]).resolve()):
         raise ValueError("Use a disposable install under RUNNER_TEMP")
     with tempfile.TemporaryDirectory() as tmp:
@@ -29,12 +27,11 @@ def check_windows(package, exe):
         work.mkdir()
         shutil.copy2(package, work / package.name)
         (work / "SHA256SUMS.txt").touch()
-        exe.rename(Path(tmp) / "previous.exe")
         subprocess.run([sys.executable, __file__, "spawn", work / package.name, exe], check=True)
         deadline = time.monotonic() + 120
         while work.exists() and time.monotonic() < deadline:
             time.sleep(1)
-        if work.exists() or hashlib.sha256(exe.read_bytes()).digest() != expected:
+        if work.exists() or hashlib.sha256(exe.read_bytes()).digest() == previous:
             raise RuntimeError("Installer handoff did not complete")
         subprocess.run([exe, "--smoke-test"], check=True, timeout=40)
 
