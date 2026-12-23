@@ -108,6 +108,7 @@ class Project(QObject):
         self.mapping = {}
         self.serial = 0
         self.busy = False
+        self.pending_transfer = None
         self.cancel = Event()
         self.ready.connect(self.complete)
         self.watcher = QFileSystemWatcher(self)
@@ -130,7 +131,7 @@ class Project(QObject):
         self.tree.dropped.connect(self.send)
         self.tree.setStyleSheet("QTreeWidget{border:0} QTreeWidget::item{height:29px} QTreeWidget::item:selected{background:#285996}")
         self.grid = self.tree.grid = Grid()
-        self.grid.dragEnded.connect(self.restore_tree)
+        self.grid.dragEnded.connect(self.drag_ended)
         self.grid.setItemDelegate(Tile(self.grid))
         self.grid.setViewMode(Grid.ViewMode.IconMode)
         self.grid.setMovement(Grid.Movement.Static)
@@ -204,7 +205,10 @@ class Project(QObject):
         self.focus()
         self.update_keys()
 
-    def restore_tree(self):
+    def drag_ended(self):
+        if self.pending_transfer is not None:
+            result, self.pending_transfer = self.pending_transfer, None
+            self.finish_transfer(result)
         if self.folder in self.folders:
             self.tree.setCurrentItem(self.items_by_path[self.folder])
 
@@ -351,8 +355,13 @@ class Project(QObject):
     def complete(self, serial, root, result):
         if serial != self.serial or not self.root:
             return
-        if self.grid.dragging and not self.busy:
-            self.timer.start()
+        if self.grid.dragging:
+            # QDrag.exec runs a nested event loop. Keep the index and views
+            # together until the grid can safely reset its selection.
+            if self.busy:
+                self.pending_transfer = result
+            else:
+                self.timer.start()
             return
         if self.busy:
             self.finish_transfer(result)

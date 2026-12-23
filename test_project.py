@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PyQt6.QtCore import QSettings, Qt
 from PyQt6.QtGui import QImage
@@ -61,6 +62,51 @@ class ProjectTest(unittest.TestCase):
         self.v.open_path(self.first)
         wait_until(lambda: self.v.path == self.first and len(self.v.model.paths) == 3)
         self.assertFalse(p.root)
+
+    def fast_drop(self):
+        # Qt can deliver the worker result inside the native drag event loop.
+        p = self.p
+        completed = []
+        p.ready.connect(lambda *args: completed.append(args))
+
+        def nested_loop(action):
+            p.tree.dropped.emit(self.dst)
+            wait_until(lambda: bool(completed))
+            return action
+
+        with patch("project.QDrag.exec", side_effect=nested_loop):
+            p.grid.startDrag(Qt.DropAction.MoveAction)
+        wait_until(lambda: not p.busy)
+
+    def test_fast_drop_last_match(self):
+        p = self.p
+        p.browse(self.src)
+        p.search.setText("春 2")
+        wait_until(lambda: bool(self.v.canvas.scene().items()))
+        self.fast_drop()
+        self.assertTrue((self.dst / "春 2.png").exists())
+        self.assertEqual(p.items_by_path[self.src].text(1), "2")
+        self.assertEqual(self.v.model.paths, [])
+        self.assertFalse(self.v.canvas.scene().items())
+        self.assertEqual(self.v.message.text(), "没有匹配的图片")
+
+    def test_fast_drop_empty_and_undo(self):
+        p = self.p
+        p.browse(self.src)
+        p.grid.selectAll()
+        self.fast_drop()
+        self.assertEqual(list(self.src.iterdir()), [])
+        self.assertEqual(p.items_by_path[self.src].text(1), "0")
+        self.assertEqual(self.v.model.rowCount(), 0)
+        self.assertIsNone(self.v.path)
+        self.assertFalse(self.v.canvas.scene().items())
+        self.assertFalse(self.v.counter.text())
+        self.assertEqual(p.selection(), [])
+        p.undo()
+        wait_until(lambda: not p.busy and self.v.model.rowCount() == 3)
+        self.fast_drop()
+        self.assertEqual(self.v.path, self.src / "春 2.png")
+        self.assertEqual(self.v.model.rowCount(), 2)
 
     def test_batch(self):
         p = self.p
