@@ -6,8 +6,8 @@ bundle = COLLECT(exe, a.binaries, a.datas, name=name)
 app = BUNDLE(bundle, name=name + '.app', bundle_identifier='com.stellar.imageviewer',
              icon='assets/Viewer.icns',
              info_plist={
-                 'CFBundleShortVersionString': '1.0.0',
-                 'CFBundleVersion': '1',
+                 'CFBundleShortVersionString': '1.0.1',
+                 'CFBundleVersion': '2',
                  'CFBundleDocumentTypes': [{
                      'CFBundleTypeName': 'Image',
                      'CFBundleTypeRole': 'Viewer',

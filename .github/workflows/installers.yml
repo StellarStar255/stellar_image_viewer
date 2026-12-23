@@ -46,6 +46,8 @@ jobs:
           if ($result.ExitCode) { throw 'Install failed' }
           $result = Start-Process "$dir\StellarImageViewer.exe" -ArgumentList '--smoke-test' -Wait -PassThru
           if ($result.ExitCode) { throw "Smoke failed: $($result.ExitCode)" }
+          python packaging/check_upgrade.py "$installer" "$dir\StellarImageViewer.exe"
+          if ($LASTEXITCODE) { throw 'Update handoff failed' }
           $result = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/NORESTART' -Wait -PassThru
           if ($result.ExitCode) { throw 'Uninstall failed' }
       - if: runner.os == 'Linux'
@@ -53,6 +55,7 @@ jobs:
           bash packaging/ubuntu.sh
           sudo apt-get install -y ./dist/release/*.deb
           xvfb-run -a /opt/stellar-image-viewer/StellarImageViewer --smoke-test
+          xvfb-run -a python packaging/check_upgrade.py ./dist/release/*.deb
           sudo apt-get remove -y stellar-image-viewer
       - uses: actions/upload-artifact@v4
         with:

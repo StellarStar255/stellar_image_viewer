@@ -1,14 +1,14 @@
 [Setup]
 AppId=StellarStar255.StellarImageViewer
 AppName=Stellar Image Viewer
-AppVersion=1.0.0
+AppVersion=1.0.1
 AppPublisher=StellarStar255
 DefaultDirName={localappdata}\Programs\Stellar Image Viewer
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist\release
-OutputBaseFilename=StellarImageViewer-1.0.0-Windows-x64-Setup
+OutputBaseFilename=StellarImageViewer-1.0.1-Windows-x64-Setup
 SetupIconFile=..\build\viewer.ico
 UninstallDisplayIcon={app}\StellarImageViewer.exe
 Compression=lzma2/fast

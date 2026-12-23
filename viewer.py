@@ -10,7 +10,7 @@ from time import monotonic
 
 from PyQt6.QtCore import (
     QAbstractListModel, QEvent, QModelIndex, QObject, QRunnable, QSize,
-    QSocketNotifier, Qt, QThreadPool, pyqtSignal,
+    QSocketNotifier, Qt, QThreadPool, QTimer, pyqtSignal,
 )
 from PyQt6.QtGui import (
     QAction, QIcon, QImage, QImageReader, QKeySequence, QPixmap,
@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
 )
 
 from project import Project
+from update_ui import Updates
 
 FORMATS = {bytes(fmt).decode() for fmt in QImageReader.supportedImageFormats()} - {"pdf"}
 FORMATS.update({"jpe", "apng"})
@@ -293,6 +294,7 @@ class Viewer(QMainWindow):
         split.setSizes([270, 850])
         split.setStretchFactor(1, 1)
         self.project = Project(self, split, layout, Job, FORMATS, sort_key)
+        self.updates = Updates(self)
         self.setStyleSheet("""
             QWidget { background: #20232a; color: #edf0f6; font-size: 13px; }
             QPushButton { background: #323741; border-radius: 6px; padding: 7px 11px; }
@@ -309,7 +311,7 @@ class Viewer(QMainWindow):
         """)
 
     def closeEvent(self, event):
-        if self.project.busy:
+        if self.project.busy or self.updates.phase in ("download", "install"):
             event.ignore()
             return
         self.project.save()
@@ -349,7 +351,7 @@ class Viewer(QMainWindow):
                 break
 
     def open_path(self, name):
-        if self.project.busy:
+        if self.project.busy or self.updates.phase in ("download", "install"):
             return
         path = Path(name).absolute()
         if path.is_dir():
@@ -459,7 +461,7 @@ def run_with_interrupts(app):
                     continue
                 now = monotonic()
                 if now < deadline:
-                    if app.window.project.busy:
+                    if app.window.project.busy or app.window.updates.phase in ("download", "install"):
                         print("文件操作进行中，请稍后退出", file=sys.stderr)
                         return
                     notifier.setEnabled(False)
@@ -487,7 +489,6 @@ if __name__ == "__main__":
     app.window = Viewer()
     if "--smoke-test" in app.arguments():
         import tempfile
-        from PyQt6.QtCore import QTimer
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp).resolve()
             path = folder / "sample.png"
@@ -511,4 +512,5 @@ if __name__ == "__main__":
         app.window.open_path(filename)
     else:
         app.window.show()
+    QTimer.singleShot(1600, app.window.updates.startup)
     sys.exit(run_with_interrupts(app) if not getattr(sys, "frozen", False) else app.exec())
