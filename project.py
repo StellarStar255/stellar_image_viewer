@@ -25,6 +25,11 @@ class TrashedFolder:
     identity: os.stat_result
     parent_identity: os.stat_result
     shortcuts: dict
+
+
+@dataclass
+class TrashBatch:
+    entries: list[TrashedFolder]
     folder: Path
     direct: bool
     picture: Path | None
@@ -144,6 +149,7 @@ class Project(QObject):
         self.direct_items = {}
         self.photo_icon = photo_icon()
         self.tree = Tree()
+        self.tree.setSelectionMode(Tree.SelectionMode.ExtendedSelection)
         self.tree.setColumnCount(2)
         self.tree.setHeaderLabels(["项目目录", "图片"])
         self.tree.header().setStretchLastSection(False)
@@ -152,7 +158,7 @@ class Project(QObject):
         self.tree.setAcceptDrops(True)
         self.tree.setAutoExpandDelay(600)
         self.tree.setDragDropMode(Tree.DragDropMode.DropOnly)
-        self.tree.itemClicked.connect(lambda item, _: self.browse(item.folder, direct=item.direct))
+        self.tree.itemClicked.connect(self.tree_clicked)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.folder_menu)
         self.tree.dropped.connect(self.send)
@@ -427,6 +433,7 @@ class Project(QObject):
 
     def rebuild(self):
         root = self.root
+        selection = [(node.folder, node.direct) for node in self.tree.selectedItems()]
         expanded = {p for p, item in getattr(self, "items_by_path", {}).items()
                     if self.tree.topLevelItemCount() and item.isExpanded()}
         self.tree.clear()
@@ -457,6 +464,12 @@ class Project(QObject):
             self.folder = root
         if self.folder not in self.direct_items:
             self.direct = False
+        if len(selection) > 1 and (self.folder, self.direct) in selection:
+            self.tree.setCurrentItem(self.active_item())
+            for path, direct in selection:
+                node = (self.direct_items if direct else self.items_by_path).get(path)
+                if node:
+                    node.setSelected(True)
 
     def active_item(self):
         return (self.direct_items if self.direct else self.items_by_path)[self.folder]
@@ -465,7 +478,17 @@ class Project(QObject):
         self.v.statusBar().show()
         self.v.statusBar().showMessage(text, 7000)
 
-    def browse(self, folder, record=True, direct=False):
+    def tree_clicked(self, item, column):
+        selected = self.tree.selectedItems()
+        if not selected:
+            self.clear("请选择文件夹")
+            self.update_count()
+            return
+        if not item.isSelected():
+            item = selected[0]
+        self.browse(item.folder, direct=item.direct, keep_selection=True)
+
+    def browse(self, folder, record=True, direct=False, keep_selection=False):
         if self.busy or folder not in self.folders:
             return
         direct = direct and folder in self.direct_items
@@ -473,6 +496,8 @@ class Project(QObject):
             self.trail[self.pos+1:] = [(folder, direct)]
             self.pos += 1
         self.folder, self.direct = folder, direct
+        if not keep_selection:
+            self.tree.clearSelection()
         self.render()
 
     def navigate(self, step):
@@ -486,11 +511,16 @@ class Project(QObject):
         if self.folder not in self.folders or self.busy or self.grid.dragging:
             return
         item = self.active_item()
-        self.tree.setCurrentItem(item)
+        if not item.isSelected():
+            self.tree.setCurrentItem(item)
+            item.setSelected(True)
         self.tree.scrollToItem(item)
         query = self.search.text().casefold()
-        groups = ([self.folders[self.folder]] if self.direct else
-                  (files for d, files in self.folders.items() if d.is_relative_to(self.folder)))
+        selected = self.tree.selectedItems()
+        recursive = {node.folder for node in selected if not node.direct}
+        direct = {node.folder for node in selected if node.direct}
+        groups = (files for d, files in self.folders.items()
+                  if d in direct or d in recursive or not recursive.isdisjoint(d.parents))
         paths = [p for files in groups for p in files if not query or query in p.name.casefold()]
         if not paths:
             self.clear("没有匹配的图片" if query else "此目录暂无图片")
@@ -504,14 +534,16 @@ class Project(QObject):
         self.update_count()
 
     def update_count(self):
-        self.count.setText(f"选中 {len(self.grid.selectedIndexes())} / {len(self.v.model.paths)}")
+        count = len(self.tree.selectedItems())
+        prefix = f"{count} 个目录 · " if count > 1 else ""
+        self.count.setText(f"{prefix}选中 {len(self.grid.selectedIndexes())} / {len(self.v.model.paths)}")
 
     def update_keys(self):
         for n, btn in self.keys.items():
             folder = self.mapping.get(n)
             btn.setText(f"{n}  {folder.name[:10] if folder else '设置…'}")
             btn.setToolTip(str(folder or "设置快速移动目录"))
-        deleted = self.history and isinstance(self.history[-1], TrashedFolder)
+        deleted = self.history and isinstance(self.history[-1], TrashBatch)
         self.undo_btn.setText("撤销删除" if deleted else "撤销移动")
         self.undo_btn.setEnabled(bool(self.history))
 
@@ -558,73 +590,112 @@ class Project(QObject):
             except (OSError, ValueError) as exc:
                 QMessageBox.warning(self.v, "创建失败", str(exc))
 
+    def trash_targets(self, items):
+        # A selected parent already includes its descendants.
+        paths = {item.folder for item in items if not item.direct and item.folder != self.root}
+        targets = {}
+        for folder in sorted(paths):
+            if not paths.isdisjoint(folder.parents):
+                continue
+            try:
+                targets[folder] = folder.lstat()
+            except OSError:
+                continue
+        return targets
+
     def trash_selected_folder(self):
-        item = self.tree.currentItem()
-        if (item and item.isSelected() and not item.direct and self.tree.hasFocus()
-                and not self.grid.dragging):
-            self.trash_folder(item.folder)
+        if self.tree.hasFocus() and not self.grid.dragging:
+            items = self.tree.selectedItems()
+            self.trash_folders(self.trash_targets(items))
 
     def trash_folder(self, folder, expected=None):
+        self.trash_folders({folder: expected})
+
+    def trash_folders(self, targets):
         root = self.root
-        if self.busy or not root or folder == root or folder not in self.folders:
+        if self.busy or not root or not targets or self.grid.dragging:
             return
-        try:
-            check_folder(root, folder)
-            before = folder.stat()
-            if expected and not os.path.samestat(before, expected):
-                raise ValueError("文件夹已被替换，请刷新后重试")
-            parent = folder.parent.stat()
-            ok, destination = QFile.moveToTrash(str(folder))
-            if not ok:
-                raise OSError("系统无法移到废纸篓，请检查权限和磁盘支持")
-        except (OSError, ValueError, RuntimeError) as exc:
-            self.notice(f"未删除文件夹：{exc}")
-            self.refresh()
-            return
+        batch = TrashBatch([], self.folder, self.direct, self.v.path)
+        deleted, failures = set(), []
+        for folder, expected in targets.items():
+            if folder == root or folder not in self.folders:
+                continue
+            try:
+                check_folder(root, folder)
+                before = folder.stat()
+                if expected and not os.path.samestat(before, expected):
+                    raise ValueError("文件夹已被替换，请刷新后重试")
+                parent = folder.parent.stat()
+                ok, destination = QFile.moveToTrash(str(folder))
+                if not ok:
+                    raise OSError("系统无法移到废纸篓")
+            except (OSError, ValueError, RuntimeError) as exc:
+                failures.append(f"{folder.name}：{exc}")
+                continue
+            deleted.add(folder)
+            removed = {k: p for k, p in self.mapping.items() if p.is_relative_to(folder)}
+            for key in removed:
+                del self.mapping[key]
+            if destination:
+                batch.entries.append(TrashedFolder(folder, Path(destination), before, parent, removed))
+        if batch.entries:
+            self.history.append(batch)
+        if deleted:
+            self.update_keys()
+            def removed_path(path):
+                return path in deleted or not deleted.isdisjoint(path.parents)
 
-        removed = {key: path for key, path in self.mapping.items() if path.is_relative_to(folder)}
-        for key in removed:
-            del self.mapping[key]
-        if destination:
-            self.history.append(TrashedFolder(folder, Path(destination), before, parent,
-                                              removed, self.folder, self.direct, self.v.path))
-        self.update_keys()
-        if self.folder.is_relative_to(folder):
-            self.folder, self.direct = folder.parent, False
-        past = [entry for entry in self.trail[:self.pos] if not entry[0].is_relative_to(folder)]
-        future = [entry for entry in self.trail[self.pos+1:] if not entry[0].is_relative_to(folder)]
-        self.pos = len(past)
-        self.trail = past + [(self.folder, self.direct)] + future
-        self.tree.clearSelection()
-        self.grid.setFocus()
+            while removed_path(self.folder):
+                self.folder, self.direct = self.folder.parent, False
+            past = [entry for entry in self.trail[:self.pos] if not removed_path(entry[0])]
+            future = [entry for entry in self.trail[self.pos+1:] if not removed_path(entry[0])]
+            self.pos = len(past)
+            self.trail = past + [(self.folder, self.direct)] + future
+            self.tree.clearSelection()
+            self.grid.setFocus()
         self.refresh()
-        hint = "可点击「撤销删除」恢复" if destination else "请从系统废纸篓还原"
-        self.notice(f"已将「{folder.name}」移到废纸篓，{hint}")
+        message = f"已将 {len(deleted)} 个文件夹移到废纸篓"
+        if failures:
+            message += f" · {len(failures)} 个失败 · {failures[0]}"
+        elif len(batch.entries) < len(deleted):
+            message += " · 部分目录需从系统废纸篓还原"
+        elif batch.entries:
+            message += " · 可撤销删除"
+        self.notice(message)
 
-    def restore_folder(self, entry):
-        folder = entry.original
-        try:
-            check_folder(self.root, folder.parent)
-            if not os.path.samestat(entry.parent_identity, folder.parent.stat()):
-                raise ValueError("原父目录已被替换")
-            if not os.path.samestat(entry.identity, entry.trashed.lstat()):
-                raise ValueError("废纸篓中的文件夹已改变")
-            move_exclusive(entry.trashed, folder)
-        except FileExistsError:
-            self.notice("原位置已有同名文件夹，未覆盖。请先移开同名文件夹再撤销。")
-            return
-        except (OSError, ValueError, RuntimeError) as exc:
-            self.notice(f"无法撤销删除，请检查系统废纸篓：{exc}")
-            return
+    def restore_batch(self, batch):
+        pending, errors = [], []
+        for entry in batch.entries:
+            folder = entry.original
+            try:
+                check_folder(self.root, folder.parent)
+                if not os.path.samestat(entry.parent_identity, folder.parent.stat()):
+                    raise ValueError("原父目录已被替换")
+                if not os.path.samestat(entry.identity, entry.trashed.lstat()):
+                    raise ValueError("废纸篓中的文件夹已改变")
+                move_exclusive(entry.trashed, folder)
+            except (OSError, ValueError, RuntimeError) as exc:
+                pending.append(entry)
+                reason = "原位置已占用，未覆盖" if isinstance(exc, FileExistsError) else str(exc)
+                errors.append(f"{folder.name}：{reason}")
+                continue
+            for key, path in entry.shortcuts.items():
+                self.mapping.setdefault(key, path)
 
-        self.history.pop()
-        for key, path in entry.shortcuts.items():
-            self.mapping.setdefault(key, path)
+        restored = len(batch.entries) - len(pending)
+        batch.entries = pending
+        if not pending:
+            self.history.pop()
         self.update_keys()
-        self.folder, self.direct = entry.folder, entry.direct
-        self.trail[self.pos] = (self.folder, self.direct)
-        self.refresh(entry.picture or folder)
-        self.notice(f"已恢复「{folder.name}」")
+        if restored:
+            if batch.folder.is_dir():
+                self.folder, self.direct = batch.folder, batch.direct
+                self.trail[self.pos] = (self.folder, self.direct)
+            self.refresh(batch.picture or self.folder)
+        message = f"已恢复 {restored} 个文件夹"
+        if errors:
+            message += f" · {len(errors)} 个未恢复，可重试 · {errors[0]}"
+        self.notice(message)
 
     def folder_menu(self, point):
         item = self.tree.itemAt(point)
@@ -632,18 +703,18 @@ class Project(QObject):
             return
         folder = item.folder
         menu = QMenu(self.v)
-        menu.addAction("移动所选图片到这里", lambda: self.send(folder))
-        menu.addAction("复制所选图片到这里", lambda: self.send(folder, True))
-        menu.addAction("新建文件夹", lambda: self.create(folder))
-        menu.addAction("在 Finder 中打开", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))))
-        menu.addSeparator()
-        try:
-            expected = folder.lstat()
-        except OSError:
-            expected = None
-        label = "删除文件夹（移到废纸篓）\t" + self.delete_key.key().toString(QKeySequence.SequenceFormat.NativeText)
-        trash = menu.addAction(label, lambda: self.trash_folder(folder, expected))
-        trash.setEnabled(expected is not None and not item.direct and folder != self.root and not self.busy)
+        items = self.tree.selectedItems() if item.isSelected() else [item]
+        if len(items) == 1:
+            menu.addAction("移动所选图片到这里", lambda: self.send(folder))
+            menu.addAction("复制所选图片到这里", lambda: self.send(folder, True))
+            menu.addAction("新建文件夹", lambda: self.create(folder))
+            menu.addAction("在 Finder 中打开", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))))
+            menu.addSeparator()
+        targets = self.trash_targets(items)
+        label = f"删除 {len(targets)} 个文件夹" if len(items) > 1 else "删除文件夹"
+        label += "（移到废纸篓）\t" + self.delete_key.key().toString(QKeySequence.SequenceFormat.NativeText)
+        trash = menu.addAction(label, lambda: self.trash_folders(targets))
+        trash.setEnabled(bool(targets) and not self.busy)
         menu.exec(self.tree.viewport().mapToGlobal(point))
 
     def grid_menu(self, point):
@@ -695,8 +766,8 @@ class Project(QObject):
     def undo(self):
         if self.history and not self.busy and not self.grid.dragging:
             entry = self.history[-1]
-            if isinstance(entry, TrashedFolder):
-                self.restore_folder(entry)
+            if isinstance(entry, TrashBatch):
+                self.restore_batch(entry)
             elif all(req.source.parent in self.folders for req in entry[0]):
                 self.begin_transfer(entry[0], "撤销")
             else:

@@ -227,6 +227,66 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(p.items_by_path[parent].text(1), "4")
         self.assertFalse((parent / "当前目录图片").exists())
 
+    def test_folder_multiselect(self):
+        p = self.p
+        folders = [self.root / f"展区{i}" for i in range(4)]
+        for path in folders:
+            path.mkdir()
+            (path / "画.png").write_bytes(self.first.read_bytes())
+        p.refresh()
+        wait_until(lambda: folders[-1] in p.folders)
+        p.tree.expandAll()
+        QTest.qWait(60)
+
+        def click(folder, modifier=Qt.KeyboardModifier.NoModifier, button=Qt.MouseButton.LeftButton):
+            pos = p.tree.visualItemRect(p.items_by_path[folder]).center()
+            QTest.mouseClick(p.tree.viewport(), button, modifier, pos)
+
+        click(folders[0])
+        click(folders[-1], Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(len(p.tree.selectedItems()), 4)
+        self.assertEqual(len(self.v.model.paths), 4)
+        click(folders[1], Qt.KeyboardModifier.ControlModifier)
+        chosen = {folders[0], folders[2], folders[3]}
+        self.assertEqual({i.folder for i in p.tree.selectedItems()}, chosen)
+        self.assertEqual({path.parent for path in self.v.model.paths}, chosen)
+        with patch("project.QMenu.exec"):
+            click(folders[2], button=Qt.MouseButton.RightButton)
+        self.assertEqual({i.folder for i in p.tree.selectedItems()}, chosen)
+
+        def move(path):
+            target = self.root.parent / Path(path).name
+            Path(path).rename(target)
+            return True, str(target)
+
+        with patch("project.QFile.moveToTrash", side_effect=move):
+            QTest.keyClick(p.tree, Qt.Key.Key_Backspace, Qt.KeyboardModifier.ControlModifier)
+        wait_until(lambda: not chosen.intersection(p.folders))
+        self.assertTrue(folders[1].exists())
+        self.assertEqual(len(p.history), 1)
+        folders[0].mkdir()
+        p.undo()
+        wait_until(lambda: folders[2] in p.folders)
+        self.assertTrue((folders[3] / "画.png").exists())
+        self.assertFalse((folders[0] / "画.png").exists())
+        self.assertEqual(len(p.history[-1].entries), 1)
+        folders[0].rename(self.root / "临时")
+        p.undo()
+        wait_until(lambda: len(p.folders.get(folders[0], [])) == 1)
+        self.assertFalse(p.history)
+
+    def test_parent_selection(self):
+        p = self.p
+        p.tree.expandAll()
+        QTest.qWait(40)
+        for folder, modifier in [(self.src.parent, Qt.KeyboardModifier.NoModifier),
+                                 (self.src, Qt.KeyboardModifier.ShiftModifier)]:
+            pos = p.tree.visualItemRect(p.items_by_path[folder]).center()
+            QTest.mouseClick(p.tree.viewport(), Qt.MouseButton.LeftButton, modifier, pos)
+        self.assertEqual(len(p.tree.selectedItems()), 2)
+        self.assertEqual(len(self.v.model.paths), 3)
+        self.assertEqual(list(p.trash_targets(p.tree.selectedItems())), [self.src.parent])
+
     def test_trash_folder(self):
         p = self.p
         parent = self.src.parent
