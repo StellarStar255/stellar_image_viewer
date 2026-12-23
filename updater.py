@@ -233,7 +233,15 @@ $work = Split-Path $setup
 $old = Get-Process -Id $env:VIEWER_PID -ErrorAction SilentlyContinue
 if ($old -and !$old.WaitForExit(90000)) { exit 1 }
 try {
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash -ne $env:VIEWER_HASH) {
+    # Windows PowerShell may inherit a module path without Get-FileHash.
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($setup)
+        try {
+            $digest = [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+        } finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+    if ($digest -ne $env:VIEWER_HASH) {
         throw 'SHA-256 mismatch'
     }
     $dir = Split-Path $exe
