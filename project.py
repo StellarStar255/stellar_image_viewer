@@ -4,9 +4,9 @@ import sys
 from pathlib import Path
 from threading import Event
 
-from PyQt6.QtCore import (QFileSystemWatcher, QMimeData, QObject, QSettings, QSize,
+from PyQt6.QtCore import (QFileSystemWatcher, QMimeData, QObject, QSettings, QSignalBlocker, QSize,
                           Qt, QTimer, QUrl, pyqtSignal)
-from PyQt6.QtGui import QColor, QDesktopServices, QDrag, QShortcut
+from PyQt6.QtGui import QColor, QDesktopServices, QDrag, QIcon, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout,
     QInputDialog, QLabel, QLineEdit, QListView, QMenu, QMessageBox, QPushButton,
@@ -52,6 +52,16 @@ class Grid(QListView):
         finally:
             self.dragging = False
             self.dragEnded.emit()
+
+
+def photo_icon():
+    pixmap = QPixmap()
+    pixmap.loadFromData(b"""<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24">
+        <rect x="1" y="3" width="22" height="18" rx="4" fill="#65d8ed"/>
+        <circle cx="16" cy="8" r="2" fill="#133850"/>
+        <path d="M3 17L9 9L14 15L17 12L21 17V19H3Z" fill="#133850"/>
+    </svg>""", "SVG")
+    return QIcon(pixmap)
 
 
 class Tree(QTreeWidget):
@@ -116,6 +126,9 @@ class Project(QObject):
         self.timer.timeout.connect(self.refresh)
         self.watcher.directoryChanged.connect(lambda: self.timer.start())
 
+        self.direct = False
+        self.direct_items = {}
+        self.photo_icon = photo_icon()
         self.tree = Tree()
         self.tree.setColumnCount(2)
         self.tree.setHeaderLabels(["项目目录", "图片"])
@@ -125,7 +138,7 @@ class Project(QObject):
         self.tree.setAcceptDrops(True)
         self.tree.setAutoExpandDelay(600)
         self.tree.setDragDropMode(Tree.DragDropMode.DropOnly)
-        self.tree.itemClicked.connect(lambda item, _: self.browse(item.folder))
+        self.tree.itemClicked.connect(lambda item, _: self.browse(item.folder, direct=item.direct))
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.folder_menu)
         self.tree.dropped.connect(self.send)
@@ -210,7 +223,7 @@ class Project(QObject):
             result, self.pending_transfer = self.pending_transfer, None
             self.finish_transfer(result)
         if self.folder in self.folders:
-            self.tree.setCurrentItem(self.items_by_path[self.folder])
+            self.tree.setCurrentItem(self.active_item())
 
     def focus(self, *_):
         for shortcut in self.shortcuts:
@@ -252,7 +265,7 @@ class Project(QObject):
 
     def save(self):
         if self.root:
-            data = dict(folder=str(self.folder), path=str(self.v.path or ""),
+            data = dict(folder=str(self.folder), direct=self.direct, path=str(self.v.path or ""),
                         keys={k: str(p) for k, p in self.mapping.items()})
             self.settings.setValue("projects/" + str(self.root), json.dumps(data))
             self.settings.setValue("size", self.slider.value())
@@ -279,7 +292,8 @@ class Project(QObject):
         data = json.loads(self.settings.value("projects/" + str(root), "{}"))
         self.mapping = {int(k): Path(v) for k, v in data.get("keys", {}).items()}
         self.folder = Path(data.get("folder", str(root)))
-        self.trail, self.pos = [self.folder], 0
+        self.direct = data.get("direct", False)
+        self.trail, self.pos = [(self.folder, self.direct)], 0
         self.v.sidebar = self.grid
         self.v.statusBar().show()
         self.normal.hide()
@@ -289,6 +303,7 @@ class Project(QObject):
         self.focus()
         self.update_keys()
         self.tree.clear()
+        self.direct_items.clear()
         self.items_by_path = {}
         self.clear("正在读取项目…")
         self.refresh(Path(data.get("path", "")))
@@ -304,6 +319,7 @@ class Project(QObject):
         self.root = None
         self.folders.clear()
         self.tree.clear()
+        self.direct_items.clear()
         self.items_by_path = {}
         self.stamps = {}
         self.history.clear()
@@ -369,6 +385,7 @@ class Project(QObject):
         if isinstance(result, str):
             self.folders.clear()
             self.tree.clear()
+            self.direct_items.clear()
             self.clear("无法读取项目\n" + result)
             return
         folders, stamps, errors = result
@@ -376,7 +393,7 @@ class Project(QObject):
                 and not errors):
             return
         if self.folder not in folders:
-            self.trail, self.pos = [root], 0
+            self.trail, self.pos = [(root, False)], 0
         self.v.model.cache.clear()
         self.folders, self.stamps = folders, stamps
         recent = self.settings.value("recent", [], type=list)
@@ -395,8 +412,10 @@ class Project(QObject):
         expanded = {p for p, item in getattr(self, "items_by_path", {}).items()
                     if self.tree.topLevelItemCount() and item.isExpanded()}
         self.tree.clear()
+        self.direct_items.clear()
         self.items_by_path = {}
         counts = {p: len(files) for p, files in self.folders.items()}
+        parents = {p.parent for p in self.folders if p != root}
         for p in reversed(self.folders):
             if p != root:
                 counts[p.parent] += counts[p]
@@ -404,40 +423,57 @@ class Project(QObject):
             parent = self.items_by_path.get(p.parent, self.tree)
             item = QTreeWidgetItem(parent, [p.name or str(p), str(counts[p])])
             item.folder = p
+            item.direct = False
+            if p in parents and self.folders[p]:
+                node = QTreeWidgetItem(item, ["当前目录图片", str(len(self.folders[p]))])
+                node.folder = p
+                node.direct = True
+                node.setIcon(0, self.photo_icon)
+                node.setForeground(0, QColor("#82deef"))
+                node.setToolTip(0, f"仅显示此目录内的图片，不含子目录。拖到这里可移入 {p}")
+                self.direct_items[p] = node
             item.setToolTip(0, str(p))
             self.items_by_path[p] = item
             item.setExpanded(p == root or p in expanded)
         if self.folder not in self.folders:
             self.folder = root
+        if self.folder not in self.direct_items:
+            self.direct = False
+
+    def active_item(self):
+        return (self.direct_items if self.direct else self.items_by_path)[self.folder]
 
     def notice(self, text):
         self.v.statusBar().show()
         self.v.statusBar().showMessage(text, 7000)
 
-    def browse(self, folder, record=True):
+    def browse(self, folder, record=True, direct=False):
         if self.busy or folder not in self.folders:
             return
-        if record and self.folder != folder:
-            self.trail[self.pos+1:] = [folder]
+        direct = direct and folder in self.direct_items
+        if record and (self.folder, self.direct) != (folder, direct):
+            self.trail[self.pos+1:] = [(folder, direct)]
             self.pos += 1
-        self.folder = folder
+        self.folder, self.direct = folder, direct
         self.render()
 
     def navigate(self, step):
         pos = self.pos + step
         if not self.busy and 0 <= pos < len(self.trail):
             self.pos = pos
-            self.browse(self.trail[pos], record=False)
+            folder, direct = self.trail[pos]
+            self.browse(folder, record=False, direct=direct)
 
     def render(self, preferred=None):
         if self.folder not in self.folders or self.busy or self.grid.dragging:
             return
-        item = self.items_by_path[self.folder]
+        item = self.active_item()
         self.tree.setCurrentItem(item)
         self.tree.scrollToItem(item)
         query = self.search.text().casefold()
-        paths = [p for d, files in self.folders.items() if d.is_relative_to(self.folder)
-                 for p in files if not query or query in p.name.casefold()]
+        groups = ([self.folders[self.folder]] if self.direct else
+                  (files for d, files in self.folders.items() if d.is_relative_to(self.folder)))
+        paths = [p for files in groups for p in files if not query or query in p.name.casefold()]
         if not paths:
             self.clear("没有匹配的图片" if query else "此目录暂无图片")
             self.update_count()
@@ -562,7 +598,7 @@ class Project(QObject):
 
     def undo(self):
         if self.history and not self.busy and not self.grid.dragging:
-            self.begin_transfer(self.history[-1], "撤销")
+            self.begin_transfer(self.history[-1][0], "撤销")
 
     def begin_transfer(self, requests, mode):
         self.busy = True
@@ -582,16 +618,18 @@ class Project(QObject):
         done, errors = result
         preferred = self.v.path
         if self.mode == "撤销":
-            self.history.pop()
+            _, was_direct = self.history.pop()
             if errors:
-                self.history.append([req for req, _ in errors])
+                self.history.append(([req for req, _ in errors], was_direct))
             if done:
                 preferred = done[0].target
                 self.folder = preferred.parent
+                self.direct = was_direct
                 if self.search.text() and self.search.text().casefold() not in preferred.name.casefold():
-                    self.search.clear()
+                    with QSignalBlocker(self.search):
+                        self.search.clear()
         elif self.mode == "移动" and done:
-            self.history.append([req.reverse() for req in done])
+            self.history.append(([req.reverse() for req in done], self.direct))
             moved = {req.source for req in done}
             paths = self.v.model.paths
             row = self.grid.currentIndex().row()
