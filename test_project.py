@@ -29,6 +29,9 @@ class ProjectTest(unittest.TestCase):
         self.first = self.src / "春 1.png"
         self.app = Application.instance() or Application([])
         self.v = Viewer()
+        # Windows will not remove a fixture while a decoder still has it open.
+        for pool in (self.v.scans, self.v.images, self.v.model.pool):
+            self.addCleanup(pool.waitForDone)
         self.addCleanup(self.v.close)
         self.p = self.v.project
         self.p.settings = QSettings(str(base / "prefs.ini"), QSettings.Format.IniFormat)
@@ -304,9 +307,14 @@ class ProjectTest(unittest.TestCase):
             p.tree.setCurrentItem(p.items_by_path[self.root])
             QTest.keyClick(p.tree, Qt.Key.Key_Backspace, Qt.KeyboardModifier.ControlModifier)
             mover.assert_not_called()
+            p.tree.clearSelection()
             p.tree.setCurrentItem(p.items_by_path[parent])
+            self.assertEqual([node.folder for node in p.tree.selectedItems()], [parent])
+            self.v.images.waitForDone()
+            self.v.model.pool.waitForDone()
             QTest.keyClick(p.tree, Qt.Key.Key_Backspace, Qt.KeyboardModifier.ControlModifier)
-            mover.assert_called_once()
+            mover.assert_called_once_with(str(parent))
+            self.assertFalse(parent.exists(), self.v.statusBar().currentMessage())
         wait_until(lambda: parent not in p.folders)
         self.assertEqual(p.folder, self.root)
         self.assertEqual(p.mapping, {2: self.dst})
