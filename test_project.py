@@ -193,6 +193,10 @@ class ProjectTest(unittest.TestCase):
         QTest.mouseClick(p.tree.viewport(), Qt.MouseButton.LeftButton,
                          pos=p.tree.visualItemRect(node).center())
         self.assertEqual(self.v.model.paths, [direct])
+        with patch("project.QFile.moveToTrash") as mover:
+            p.tree.setFocus()
+            QTest.keyClick(p.tree, Qt.Key.Key_Backspace, Qt.KeyboardModifier.ControlModifier)
+            mover.assert_not_called()
         p.search.setText("春")
         self.assertFalse(self.v.model.paths)
         p.search.clear()
@@ -235,11 +239,14 @@ class ProjectTest(unittest.TestCase):
             Path(path).rename(trash)
             return True, str(trash)
 
-        with patch.object(p, "confirm_trash", return_value=True) as confirm, \
-                patch("project.QFile.moveToTrash", side_effect=move):
-            p.trash_folder(self.root)
-            confirm.assert_not_called()
-            p.trash_folder(parent)
+        with patch("project.QFile.moveToTrash", side_effect=move) as mover:
+            p.tree.setFocus()
+            p.tree.setCurrentItem(p.items_by_path[self.root])
+            QTest.keyClick(p.tree, Qt.Key.Key_Backspace, Qt.KeyboardModifier.ControlModifier)
+            mover.assert_not_called()
+            p.tree.setCurrentItem(p.items_by_path[parent])
+            QTest.keyClick(p.tree, Qt.Key.Key_Backspace, Qt.KeyboardModifier.ControlModifier)
+            mover.assert_called_once()
         wait_until(lambda: parent not in p.folders)
         self.assertEqual(p.folder, self.root)
         self.assertEqual(p.mapping, {2: self.dst})
@@ -249,28 +256,53 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual((trash / "notes.txt").read_text(), "demo")
         self.assertTrue((trash / self.first.relative_to(parent)).exists())
 
-    def test_trash_cancel_failure_and_replacement(self):
+        self.assertEqual(p.undo_btn.text(), "撤销删除")
+        QTest.keyClick(p.tree, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        wait_until(lambda: self.first.exists() and self.v.path == self.first)
+        self.assertEqual((parent / "notes.txt").read_text(), "demo")
+        self.assertEqual(p.mapping[1], self.src)
+        self.assertFalse(p.history)
+
+    def test_trash_failure_and_replacement(self):
         p = self.p
-        with patch("project.QFile.moveToTrash", return_value=(False, "")) as move, \
-                patch("project.QMessageBox.warning") as warning:
-            with patch.object(p, "confirm_trash", return_value=False):
-                p.trash_folder(self.dst)
-                move.assert_not_called()
-            with patch.object(p, "confirm_trash", return_value=True):
-                p.trash_folder(self.dst)
-                warning.assert_called_once()
-                self.assertTrue(self.dst.exists())
+        with patch("project.QFile.moveToTrash", return_value=(False, "")) as move:
+            p.trash_folder(self.dst)
+            self.assertTrue(self.dst.exists())
+            before = self.dst.stat()
+            self.dst.rename(self.root / "backup")
+            self.dst.mkdir()
+            p.trash_folder(self.dst, before)
+            move.assert_called_once()
+            self.assertTrue(self.dst.exists())
+            self.assertFalse(p.history)
 
-            def replace(path):
-                path.rename(self.root / "backup")
-                path.mkdir()
-                return True
-
-            with patch.object(p, "confirm_trash", side_effect=replace):
-                p.trash_folder(self.dst)
-                move.assert_called_once()
-                self.assertEqual(warning.call_count, 2)
-                self.assertTrue(self.dst.exists())
+    def test_trash_shortcut_scope_and_conflict(self):
+        p = self.p
+        trash = self.root.parent / "bin"
+        p.browse(self.src)
+        p.send(self.dst)
+        wait_until(lambda: not p.busy)
+        def move(path):
+            Path(path).rename(trash)
+            return True, str(trash)
+        with patch("project.QFile.moveToTrash", side_effect=move) as mover:
+            p.search.setFocus()
+            QTest.keyClick(p.search, Qt.Key.Key_Backspace, Qt.KeyboardModifier.ControlModifier)
+            p.grid.setFocus()
+            QTest.keyClick(p.grid, Qt.Key.Key_Backspace, Qt.KeyboardModifier.ControlModifier)
+            mover.assert_not_called()
+            p.trash_folder(self.dst)
+        wait_until(lambda: self.dst not in p.folders)
+        self.dst.mkdir()
+        p.undo_btn.click()
+        self.assertTrue((trash / self.first.name).exists())
+        self.assertEqual(len(p.history), 2)
+        self.dst.rename(self.root / "new")
+        p.undo_btn.click()
+        wait_until(lambda: self.dst in p.folders)
+        self.assertEqual(p.undo_btn.text(), "撤销移动")
+        p.undo_btn.click()
+        wait_until(lambda: self.first.exists() and not p.busy)
 
     def test_conflicts(self):
         dst = self.dst / self.first.name
