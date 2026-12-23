@@ -1,10 +1,11 @@
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 from threading import Event
 
-from PyQt6.QtCore import (QFileSystemWatcher, QMimeData, QObject, QSettings, QSignalBlocker, QSize,
+from PyQt6.QtCore import (QFile, QFileSystemWatcher, QMimeData, QObject, QSettings, QSignalBlocker, QSize,
                           Qt, QTimer, QUrl, pyqtSignal)
 from PyQt6.QtGui import QColor, QDesktopServices, QDrag, QIcon, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
@@ -13,7 +14,7 @@ from PyQt6.QtWidgets import (
     QSlider, QStyle, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QWidget, QVBoxLayout,
 )
 
-from project_files import Transfer, new_folder, scan, transfer
+from project_files import Transfer, check_folder, new_folder, scan, transfer
 
 
 class Tile(QStyledItemDelegate):
@@ -369,7 +370,7 @@ class Project(QObject):
             self.start(scan, self.formats, self.sort_key)
 
     def complete(self, serial, root, result):
-        if serial != self.serial or not self.root:
+        if serial != self.serial or not self.root or result is None:
             return
         if self.grid.dragging:
             # QDrag.exec runs a nested event loop. Keep the index and views
@@ -538,6 +539,66 @@ class Project(QObject):
             except (OSError, ValueError) as exc:
                 QMessageBox.warning(self.v, "创建失败", str(exc))
 
+    def confirm_trash(self, folder):
+        count = sum(len(files) for path, files in self.folders.items()
+                    if path.is_relative_to(folder))
+        box = QMessageBox(self.v)
+        box.setWindowTitle("删除文件夹")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(f"将文件夹「{folder.name}」移到废纸篓？")
+        box.setInformativeText(
+            f"{folder}\n\n已识别 {count} 张图片。所有子文件夹和其他文件也会一起移走。"
+            "如需恢复，请从系统废纸篓还原。")
+        trash = box.addButton("移到废纸篓", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        return box.clickedButton() == trash
+
+    def trash_folder(self, folder):
+        root = self.root
+        if self.busy or not root or folder == root or folder not in self.folders:
+            return
+        try:
+            check_folder(root, folder)
+            before = folder.stat()
+            if not self.confirm_trash(folder):
+                return
+            # The modal dialog runs an event loop. Revalidate before moving anything.
+            if self.busy or self.root != root or folder not in self.folders:
+                return
+            check_folder(root, folder)
+            if not os.path.samestat(before, folder.stat()):
+                raise ValueError("文件夹已被替换，请刷新后重新确认。")
+            ok, _ = QFile.moveToTrash(str(folder))
+            if not ok:
+                raise OSError("系统无法将此文件夹移到废纸篓，请检查权限和磁盘支持。")
+        except (OSError, ValueError, RuntimeError) as exc:
+            QMessageBox.warning(self.v, "未删除文件夹", str(exc))
+            self.refresh()
+            return
+
+        self.mapping = {key: path for key, path in self.mapping.items()
+                        if not path.is_relative_to(folder)}
+        remaining = []
+        for batch, direct in self.history:
+            valid = [req for req in batch if not req.source.is_relative_to(folder)
+                     and not req.target.is_relative_to(folder)]
+            if valid:
+                remaining.append((valid, direct))
+        self.history = remaining
+        self.update_keys()
+        if self.folder.is_relative_to(folder):
+            self.folder, self.direct = folder.parent, False
+        past = [entry for entry in self.trail[:self.pos] if not entry[0].is_relative_to(folder)]
+        future = [entry for entry in self.trail[self.pos+1:] if not entry[0].is_relative_to(folder)]
+        self.pos = len(past)
+        self.trail = past + [(self.folder, self.direct)] + future
+        self.refresh()
+        self.notice(f"已将「{folder.name}」移到废纸篓")
+
     def folder_menu(self, point):
         item = self.tree.itemAt(point)
         if not item:
@@ -548,6 +609,9 @@ class Project(QObject):
         menu.addAction("复制所选图片到这里", lambda: self.send(folder, True))
         menu.addAction("新建文件夹", lambda: self.create(folder))
         menu.addAction("在 Finder 中打开", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))))
+        menu.addSeparator()
+        trash = menu.addAction("删除文件夹（移到废纸篓）…", lambda: self.trash_folder(folder))
+        trash.setEnabled(not item.direct and folder != self.root and not self.busy)
         menu.exec(self.tree.viewport().mapToGlobal(point))
 
     def grid_menu(self, point):

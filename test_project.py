@@ -223,6 +223,55 @@ class ProjectTest(unittest.TestCase):
         self.assertEqual(p.items_by_path[parent].text(1), "4")
         self.assertFalse((parent / "当前目录图片").exists())
 
+    def test_trash_folder(self):
+        p = self.p
+        parent = self.src.parent
+        p.browse(self.src)
+        p.mapping = {1: self.src, 2: self.dst}
+        (parent / "notes.txt").write_text("demo")
+        trash = self.root.parent / "bin"
+
+        def move(path):
+            Path(path).rename(trash)
+            return True, str(trash)
+
+        with patch.object(p, "confirm_trash", return_value=True) as confirm, \
+                patch("project.QFile.moveToTrash", side_effect=move):
+            p.trash_folder(self.root)
+            confirm.assert_not_called()
+            p.trash_folder(parent)
+        wait_until(lambda: parent not in p.folders)
+        self.assertEqual(p.folder, self.root)
+        self.assertEqual(p.mapping, {2: self.dst})
+        self.assertFalse(self.v.model.paths)
+        self.assertIsNone(self.v.path)
+        self.assertEqual(p.items_by_path[self.root].text(1), "0")
+        self.assertEqual((trash / "notes.txt").read_text(), "demo")
+        self.assertTrue((trash / self.first.relative_to(parent)).exists())
+
+    def test_trash_cancel_failure_and_replacement(self):
+        p = self.p
+        with patch("project.QFile.moveToTrash", return_value=(False, "")) as move, \
+                patch("project.QMessageBox.warning") as warning:
+            with patch.object(p, "confirm_trash", return_value=False):
+                p.trash_folder(self.dst)
+                move.assert_not_called()
+            with patch.object(p, "confirm_trash", return_value=True):
+                p.trash_folder(self.dst)
+                warning.assert_called_once()
+                self.assertTrue(self.dst.exists())
+
+            def replace(path):
+                path.rename(self.root / "backup")
+                path.mkdir()
+                return True
+
+            with patch.object(p, "confirm_trash", side_effect=replace):
+                p.trash_folder(self.dst)
+                move.assert_called_once()
+                self.assertEqual(warning.call_count, 2)
+                self.assertTrue(self.dst.exists())
+
     def test_conflicts(self):
         dst = self.dst / self.first.name
         req = Transfer(self.first, dst, stamp(self.first))
