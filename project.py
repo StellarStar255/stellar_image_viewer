@@ -628,7 +628,16 @@ class Project(QObject):
                 if expected and not os.path.samestat(before, expected):
                     raise ValueError("文件夹已被替换，请刷新后重试")
                 parent = folder.parent.stat()
-                ok, destination = QFile.moveToTrash(str(folder))
+                # Windows directory watches can hold descendants open during rename.
+                watches = [p for p in self.watcher.directories()
+                           if sys.platform == "win32" and Path(p).is_relative_to(folder)]
+                if watches:
+                    self.watcher.removePaths(watches)
+                try:
+                    ok, destination = QFile.moveToTrash(str(folder))
+                finally:
+                    if watches and folder.exists():
+                        self.watcher.addPaths(watches)
                 if not ok:
                     raise OSError("系统无法移到废纸篓")
             except (OSError, ValueError, RuntimeError) as exc:
