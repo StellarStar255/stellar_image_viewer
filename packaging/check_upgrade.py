@@ -14,8 +14,18 @@ import updater
 
 
 def spawn_helper(package, exe):
-    updater.install_windows(package, hashlib.sha256(package.read_bytes()).hexdigest(),
-                            exe, ["--smoke-test"])
+    # Surface failures in the job log instead of blocking on a modal dialog.
+    helper = updater.WINDOWS_HELPER.replace(
+        "[void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Stellar Image Viewer')",
+        "throw",
+    )
+    popen = subprocess.Popen
+    with (package.parent.parent / "helper.log").open("wb") as log, patch.object(
+        updater, "WINDOWS_HELPER", helper
+    ), patch.object(subprocess, "Popen") as launch:
+        launch.side_effect = lambda *a, **kw: popen(*a, stdout=log, stderr=subprocess.STDOUT, **kw)
+        updater.install_windows(package, hashlib.sha256(package.read_bytes()).hexdigest(),
+                                exe, ["--smoke-test"])
 
 
 def check_windows(package, exe):
@@ -31,6 +41,7 @@ def check_windows(package, exe):
         deadline = time.monotonic() + 120
         while work.exists() and time.monotonic() < deadline:
             time.sleep(1)
+        print((Path(tmp) / "helper.log").read_text(errors="replace"), flush=True)
         if work.exists() or hashlib.sha256(exe.read_bytes()).digest() == previous:
             raise RuntimeError("Installer handoff did not complete")
         subprocess.run([exe, "--smoke-test"], check=True, timeout=40)
